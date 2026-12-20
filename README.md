@@ -113,10 +113,18 @@ Status sem vazar valores: `GET /api/v1/environments`. Auditoria:
   (widget Conectar conta), itens/contas/transações/investimentos/
   empréstimos/identidade/faturas e payment requests
   (`/payments/requests`, `/automatic-pix`, `/pix-biometric`, `isSandbox`).
-- **Doação de 1 centavo**: `POST /api/v1/donations?env=&provider=` com
-  `amount` padrão `0.01` e recebedor por `DONATION_PIX_KEY` (Efí) ou
-  `DONATION_RECIPIENT_ID`/`PLUGGY_*_RECIPIENT_ID` (Pluggy). Em produção,
-  exige a confirmação acima — é o teste real mínimo.
+- **Doação Pix de 1 centavo (jornada completa estilo exemplo Efí)**:
+  configurar (valor, forma imediato/agendado/recorrente, chave+tipo,
+  recebedor, pagador e banco do pagador do diretório) → criar
+  consentimento/iniciação `PDNG` (`POST /api/v1/donations`, payload
+  `pagador`/`favorecido`/`pagamento`) → aprovar no banco do pagador
+  (mock: tela simulada `user-ok`/MFA `123456`, `POST
+  /api/v1/donations/{id}/approve`) → status `ACCP`/`RJCT`/`SCHEDULED` com
+  timeline e `endToEndId` → comprovante, com cancelar/devolver. Recebedor
+  padrão por `DONATION_PIX_KEY` (Efí, liquida na conta Efí) ou
+  `DONATION_RECIPIENT_ID`/`PLUGGY_*_RECIPIENT_ID` (Pluggy, recipient).
+  Em produção exige a confirmação acima — é o teste real mínimo.
+  Detalhes em `docs/fluxos.md`.
 - **Planos**: Free Sandbox / Dev / Pro em `GET /api/v1/plans`, chave própria
   em `POST /api/v1/keys` e rate limit por plano (header `x-api-key`).
   Estrutura pronta, sem cobrança ativa; Efí/Pluggy têm contratos próprios

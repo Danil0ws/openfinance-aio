@@ -55,3 +55,19 @@ code{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:#eef2f
   .top{padding:0 12px;gap:10px}
   .envbar{margin-left:0}
 }
+.sub{font-size:13.5px;margin:16px 0 8px;font-weight:650}
+.formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px 14px;margin:10px 0}
+.formgrid label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:#46525f;font-weight:600;min-width:0}
+.formgrid label.wide{grid-column:span 2}
+.formgrid input,.formgrid select{width:100%;min-width:0}
+input[type=date],input[type=password]{border:1px solid #c9d1da;border-radius:6px;padding:7px 9px;background:#fff;font:inherit;max-width:100%}
+.steps{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;padding:0;margin:14px 0}
+.steps li{border:1px solid #dfe3e8;border-radius:8px;padding:9px 11px;color:#6b7684;min-width:0}
+.steps li b{display:block;font-size:12.5px}
+.steps li span{font-size:11.5px;line-height:1.45;display:block;margin-top:3px}
+.steps li.on{border-color:#0b5cad;background:#eaf1f8;color:#0b3d6e}
+.steps li.done{border-color:#b7d8bc;background:#e8f2e9;color:#176b2c}
+.bankbox{border:1px solid #b9cfe4;background:#f4f8fc;border-radius:8px;padding:14px 16px;margin:14px 0;min-width:0}
+.receipt{border:1px solid #b7d8bc;background:#f6fbf7;border-radius:8px;padding:14px 16px;margin:14px 0;min-width:0;overflow:hidden}
+.timeline{margin:8px 0;padding-left:20px;line-height:1.7}
+@media(max-width:1000px){.formgrid label.wide{grid-column:span 1}}

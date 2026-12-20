@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { FLOWS, DIRECTORY, PAYMENT_GUIDES, SETTLEMENT, type Flow } from "@/lib/core";
+import { FLOWS, DIRECTORY, PAYMENT_GUIDES, SETTLEMENT, DONATION_SCOPES, DONATION_STEPS, detectKeyType, type Flow } from "@/lib/core";
 
 type Env = "sandbox" | "production";
 type Provider = "mock" | "efi" | "pluggy";
@@ -16,12 +16,23 @@ export default function Page() {
   const [ctx, setCtx] = useState<{ consentId?: string; paymentId?: string; enrollmentId?: string }>({});
   const [envs, setEnvs] = useState<any>(null);
   const [confirmProd, setConfirmProd] = useState(false);
-  const [donation, setDonation] = useState({ amount: "0.01", key: "", name: "" });
+  const [donation, setDonation] = useState({ amount: "0.01", key: "", keyType: "AUTO", name: "", document: "", payerName: "", payerDocument: "", participantId: "", participantName: "", description: "Doação de teste OpenFinance AIO", type: "immediate", date: "", startDate: "", frequency: "MONTHLY", occurrences: "12" });
+  const [banks, setBanks] = useState<any[]>([]);
+  const [don, setDon] = useState<any>(null);        // resposta da doação (etapas 2-5)
+  const [donReq, setDonReq] = useState<any>(null);  // payload enviado
+  const [approval, setApproval] = useState({ user: "user-ok", password: "password-ok", mfa: "123456" });
   const [apiKey, setApiKey] = useState("");
   const groups = useMemo(() => [...new Set(FLOWS.map((f) => f.group))], []);
   const prod = env === "production";
 
   useEffect(() => { fetch("/api/v1/environments").then((r) => r.json()).then(setEnvs).catch(() => {}); }, []);
+  useEffect(() => { // banco do pagador: participantes do diretório do ambiente
+    fetch(`/api/v1/participants?env=${env}`).then((r) => r.json()).then((d) => {
+      const list = (d.participants ?? []).filter((x: any) => x.organisationName).sort((a: any, b: any) => (/banco|efi|pag/i.test(b.organisationName) ? 1 : 0) - (/banco|efi|pag/i.test(a.organisationName) ? 1 : 0));
+      setBanks(list);
+      if (list[0]) setDonation((cur) => cur.participantId ? cur : { ...cur, participantId: list[0].organisationId ?? list[0].organisationName, participantName: list[0].organisationName });
+    }).catch(() => {});
+  }, [env]);
   function switchEnv(e: Env) {
     setEnv(e); setConfirmProd(false);
     if (e === "production" && provider === "mock") setProvider("efi");
@@ -55,10 +66,28 @@ export default function Page() {
     if (payload && prod) payload.confirmProduction = confirmProd;
     call(fullPath, sel.method, payload);
   };
-  const donate = () => call(`/api/v1/donations?env=${env}&provider=${provider}`, "POST", {
-    amount: donation.amount, confirmProduction: confirmProd,
-    creditor: donation.key ? { key: donation.key, name: donation.name || "Doação" } : undefined,
+  const donationPayload = () => ({
+    amount: donation.amount, type: donation.type, description: donation.description, confirmProduction: confirmProd,
+    creditor: donation.key || donation.name ? { key: donation.key || undefined, keyType: donation.keyType === "AUTO" ? (donation.key ? detectKeyType(donation.key) : undefined) : donation.keyType, name: donation.name || "Doação", document: donation.document || undefined } : undefined,
+    payer: { name: donation.payerName || undefined, document: donation.payerDocument || undefined, participantId: donation.participantId || undefined, participantName: donation.participantName || undefined },
+    schedule: donation.type === "scheduled" ? { date: donation.date } : donation.type === "recurring" ? { startDate: donation.startDate, frequency: donation.frequency, occurrences: Number(donation.occurrences) || 12 } : undefined,
   });
+  async function donCall(path: string, payload?: unknown) {
+    setBusy(true);
+    try {
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...(apiKey ? { "x-api-key": apiKey } : {}) }, body: JSON.stringify(payload ?? {}) });
+      const data = await r.json();
+      setDon({ status: r.status, data });
+      return data;
+    } catch (e: any) { setDon({ status: 0, data: { error: e.message } }); }
+    finally { setBusy(false); }
+  }
+  const donate = () => { const payload = donationPayload(); setDonReq(payload); donCall(`/api/v1/donations?env=${env}&provider=${provider}`, payload); };
+  const donId = don?.data?.donationId;
+  const donStatus = don?.data?.status;
+  const donStep = don?.data?.currentStep ?? 1;
+  const donCurl = `curl -X POST ${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/donations?env=${env}&provider=${provider} \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify(donReq ?? donationPayload())}'`;
+  const donJs = `const res = await fetch("/api/v1/donations?env=${env}&provider=${provider}", {\n  method: "POST", headers: { "Content-Type": "application/json" },\n  body: JSON.stringify(${JSON.stringify(donReq ?? donationPayload(), null, 2)})\n});\nconst donation = await res.json(); // PDNG -> aprove no banco do pagador -> ACCP/RJCT`;
   const envStatus = envs?.environments?.find((e: any) => e.env === env);
 
   return (
@@ -165,18 +194,149 @@ export default function Page() {
             </div>
           </section>
 
-          <section className="panel">
-            <h2>Doação de teste — R$ 0,01</h2>
-            <p className="muted">Fluxo pré-configurado para validar a iniciação real com o menor valor. No sandbox roda no mock;
-              em produção, via Efí (chave Pix do recebedor) ou Pluggy (recipient configurado), sempre com a confirmação acima.
+          <section className={"panel" + (prod ? " prod" : "")} id="doacao">
+            <h2>Doação Pix via Open Finance — R$ 0,01 (jornada completa)</h2>
+            <p className="muted">Mesma jornada do exemplo de integração Pix Open Finance: configurar → criar consentimento/iniciação →
+              pagador aprova no banco dele (redirect) → status PDNG→ACCP/RJCT → comprovante. No sandbox roda no mock com tela
+              simulada do banco pagador; em produção via Efí ou Pluggy, sempre com a confirmação de produção.
               Recebedor padrão pode vir de <code>DONATION_PIX_KEY</code> / <code>DONATION_RECIPIENT_ID</code>.</p>
-            <p className="muted small">{SETTLEMENT[provider]}</p>
-            <div className="row">
-              <label>Valor (R$) <input type="text" value={donation.amount} onChange={(e) => setDonation({ ...donation, amount: e.target.value })} style={{ width: 90 }} /></label>
-              <label>Chave Pix do recebedor <input type="text" placeholder="email, CPF, telefone ou EVP" value={donation.key} onChange={(e) => setDonation({ ...donation, key: e.target.value })} style={{ width: 240 }} /></label>
-              <label>Nome <input type="text" value={donation.name} onChange={(e) => setDonation({ ...donation, name: e.target.value })} style={{ width: 180 }} /></label>
-              <button className={"btn" + (prod ? " danger" : "")} onClick={donate} disabled={busy}>Doar {donation.amount} via {provider}</button>
+            <p className="muted small"><b>Para onde vai o dinheiro?</b> {SETTLEMENT[provider]}</p>
+            <p className="muted small">Escopos necessários: {DONATION_SCOPES.map((x) => <code key={x} style={{ marginRight: 8 }}>{x}</code>)}</p>
+            <ol className="steps">
+              {DONATION_STEPS.map((st) => (
+                <li key={st.n} className={donStep > st.n ? "done" : donStep === st.n ? "on" : ""} title={st.desc}>
+                  <b>{st.n}. {st.title}</b><span>{st.desc}</span>
+                </li>))}
+            </ol>
+
+            <h3 className="sub">1 · Configurar a doação</h3>
+            <div className="formgrid">
+              <label>Valor (R$) *<input type="text" inputMode="decimal" value={donation.amount} onChange={(e) => setDonation({ ...donation, amount: e.target.value })} /></label>
+              <label>Forma de pagamento
+                <select value={donation.type} onChange={(e) => setDonation({ ...donation, type: e.target.value })}>
+                  <option value="immediate">Pix imediato</option>
+                  <option value="scheduled">Pix agendado (data única)</option>
+                  <option value="recurring">Pix recorrente</option>
+                </select></label>
+              {donation.type === "scheduled" && <label>Data do agendamento *<input type="date" value={donation.date} onChange={(e) => setDonation({ ...donation, date: e.target.value })} /></label>}
+              {donation.type === "recurring" && <>
+                <label>Primeira data *<input type="date" value={donation.startDate} onChange={(e) => setDonation({ ...donation, startDate: e.target.value })} /></label>
+                <label>Frequência
+                  <select value={donation.frequency} onChange={(e) => setDonation({ ...donation, frequency: e.target.value })}>
+                    <option value="MONTHLY">Mensal</option><option value="WEEKLY">Semanal</option>
+                  </select></label>
+                <label>Parcelas<input type="number" min="1" max="60" value={donation.occurrences} onChange={(e) => setDonation({ ...donation, occurrences: e.target.value })} /></label>
+              </>}
+              <label>Descrição / info ao pagador<input type="text" value={donation.description} onChange={(e) => setDonation({ ...donation, description: e.target.value })} /></label>
             </div>
+            <div className="formgrid">
+              <label>Chave Pix do recebedor<input type="text" placeholder="email, CPF/CNPJ, telefone ou EVP" value={donation.key} onChange={(e) => setDonation({ ...donation, key: e.target.value })} /></label>
+              <label>Tipo da chave
+                <select value={donation.keyType} onChange={(e) => setDonation({ ...donation, keyType: e.target.value })}>
+                  <option value="AUTO">Detectar automaticamente{donation.key ? ` (${detectKeyType(donation.key)})` : ""}</option>
+                  <option value="EMAIL">E-mail</option><option value="CPF">CPF</option><option value="CNPJ">CNPJ</option>
+                  <option value="PHONE">Telefone</option><option value="EVP">Aleatória (EVP)</option>
+                </select></label>
+              <label>Nome do recebedor<input type="text" placeholder="Quem recebe a doação" value={donation.name} onChange={(e) => setDonation({ ...donation, name: e.target.value })} /></label>
+              <label>CPF/CNPJ do recebedor<input type="text" placeholder="Opcional" value={donation.document} onChange={(e) => setDonation({ ...donation, document: e.target.value })} /></label>
+            </div>
+            <div className="formgrid">
+              <label>Nome do pagador<input type="text" placeholder="Quem doa" value={donation.payerName} onChange={(e) => setDonation({ ...donation, payerName: e.target.value })} /></label>
+              <label>CPF/CNPJ do pagador<input type="text" placeholder="Documento do pagador" value={donation.payerDocument} onChange={(e) => setDonation({ ...donation, payerDocument: e.target.value })} /></label>
+              <label className="wide">Banco do pagador (participante Open Finance — {env})
+                <select value={donation.participantId} onChange={(e) => { const b = banks.find((x: any) => (x.organisationId ?? x.organisationName) === e.target.value); setDonation({ ...donation, participantId: e.target.value, participantName: b?.organisationName ?? "" }); }}>
+                  {banks.length === 0 && <option value="">Carregando participantes do diretório…</option>}
+                  {banks.map((b: any, i: number) => <option key={i} value={b.organisationId ?? b.organisationName}>{b.organisationName}</option>)}
+                </select></label>
+            </div>
+            {prod && <div className="row"><label className="chk"><input type="checkbox" checked={confirmProd} onChange={(e) => setConfirmProd(e.target.checked)} />
+              Confirmo: doação em produção via {provider}, podendo mover dinheiro real</label></div>}
+            <div className="row">
+              <button className={"btn" + (prod ? " danger" : "")} onClick={donate} disabled={busy}>
+                {busy ? "Criando…" : `2 · Criar consentimento e iniciar doação de R$ ${donation.amount} via ${provider}`}</button>
+              {don && <button className="btn2" onClick={() => { setDon(null); setDonReq(null); }}>Nova doação</button>}
+            </div>
+
+            {don && (
+              <>
+                {don.data?.missing?.length > 0 && (
+                  <div className="notice warn">
+                    <b>Faltam credenciais — nada foi executado.</b>
+                    <p>Configure na Vercel (Settings → Environment Variables) e faça redeploy:</p>
+                    <ul>{don.data.missing.map((m: string) => <li key={m}><code>{m}</code></li>)}</ul>
+                    <p className="small">Passo a passo: <a href="https://github.com/Danil0ws/openfinance-aio/blob/main/docs/credenciais.md" target="_blank" rel="noreferrer">docs/credenciais.md</a>
+                    {" · "}enquanto isso, rode a jornada completa no provider <b>mock</b> (sandbox).</p>
+                  </div>)}
+                {don.data?.error && !don.data?.missing && <div className="notice warn"><b>Erro:</b> {String(don.data.error)}</div>}
+
+                {donStatus === "PDNG" && provider === "mock" && (
+                  <div className="bankbox">
+                    <h3 className="sub">3 · Aprovar no banco do pagador (simulado)</h3>
+                    <p className="muted small">Redirect simulado para <b>{don.data.approval?.bank ?? donation.participantName ?? "banco do pagador"}</b>.
+                      No fluxo real esta é a tela/app do banco detentor. Sandbox: <code>user-ok</code> / <code>password-ok</code> / MFA <code>123456</code>.</p>
+                    <div className="formgrid">
+                      <label>Usuário<input type="text" value={approval.user} onChange={(e) => setApproval({ ...approval, user: e.target.value })} /></label>
+                      <label>Senha<input type="password" value={approval.password} onChange={(e) => setApproval({ ...approval, password: e.target.value })} /></label>
+                      <label>MFA<input type="text" inputMode="numeric" value={approval.mfa} onChange={(e) => setApproval({ ...approval, mfa: e.target.value })} /></label>
+                    </div>
+                    <p className="muted small">Doação de <b>R$ {don.data.amount}</b> para <b>{don.data.creditor?.name ?? don.data.creditor?.key ?? "recebedor"}</b>
+                      {don.data.type !== "immediate" ? ` (${don.data.type === "scheduled" ? "agendada" : "recorrente"})` : ""}.</p>
+                    <div className="row">
+                      <button className="btn" disabled={busy} onClick={() => donCall(`/api/v1/donations/${donId}/approve?env=${env}&provider=${provider}`, { ...approval, decision: "approve" })}>Autorizar pagamento</button>
+                      <button className="btn2" disabled={busy} onClick={() => donCall(`/api/v1/donations/${donId}/approve?env=${env}&provider=${provider}`, { decision: "reject" })}>Recusar</button>
+                    </div>
+                  </div>)}
+                {don.data?.approval?.mode === "redirect_banco_pagador" && (
+                  <div className="notice"><b>3 · Aprovar no banco do pagador:</b> {don.data.approval.note}
+                    {JSON.stringify(don.data).match(/https?:\/\/[^"\s]+/) && <> Link retornado na resposta JSON abaixo (redirectURI).</>}</div>)}
+
+                {(don.data?.timeline || donStatus) && (
+                  <>
+                    <h3 className="sub">4 · Status {donStatus && <span className={"tag " + (donStatus === "ACCP" ? "ok" : donStatus === "RJCT" || donStatus === "CANC" ? "miss" : "")}>{donStatus}</span>}</h3>
+                    {don.data?.timeline && <ol className="timeline">
+                      {don.data.timeline.map((t: any, i: number) => <li key={i}><code>{t.status}</code> {t.label} <span className="muted small">{new Date(t.at).toLocaleString("pt-BR")}</span></li>)}
+                    </ol>}
+                    <div className="row">
+                      {donId && provider === "mock" && <button className="btn2" disabled={busy} onClick={async () => { setBusy(true); try { const r = await fetch(`/api/v1/donations/${donId}?env=${env}&provider=${provider}`); setDon({ status: r.status, data: await r.json() }); } finally { setBusy(false); } }}>Consultar status</button>}
+                      {["PDNG", "SCHEDULED"].includes(donStatus) && donId && <button className="btn2" disabled={busy} onClick={() => donCall(`/api/v1/donations/${donId}/cancel?env=${env}&provider=${provider}`, { confirmProduction: confirmProd })}>Cancelar (antes de liquidar)</button>}
+                      {donStatus === "ACCP" && donId && <button className="btn2" disabled={busy} onClick={() => donCall(`/api/v1/donations/${donId}/refund?env=${env}&provider=${provider}`, { amount: don.data.amount, reason: "MD06", confirmProduction: confirmProd })}>Devolver R$ {don.data.amount}</button>}
+                    </div>
+                  </>)}
+
+                {["ACCP", "SCHEDULED", "RJCT", "CANC", "REFUNDED"].includes(donStatus) && (
+                  <div className="receipt">
+                    <h3 className="sub">5 · Comprovante da doação</h3>
+                    <table><tbody>
+                      <tr><td>Valor</td><td><b>R$ {don.data.amount}</b> ({don.data.type === "immediate" ? "Pix imediato" : don.data.type === "scheduled" ? "Pix agendado" : "Pix recorrente"})</td></tr>
+                      <tr><td>Status</td><td>{donStatus}{don.data.endToEndId ? <> · endToEndId <code>{don.data.endToEndId}</code></> : ""}</td></tr>
+                      <tr><td>Pagador</td><td>{don.data.payer?.name ?? "—"}{don.data.payer?.participantName ? ` · ${don.data.payer.participantName}` : ""}</td></tr>
+                      <tr><td>Recebedor</td><td>{don.data.creditor?.name ?? "—"}{don.data.creditor?.key ? <> · chave <code>{don.data.creditor.key}</code></> : ""}</td></tr>
+                      <tr><td>Descrição</td><td>{don.data.description ?? "—"}</td></tr>
+                      <tr><td>IDs</td><td className="small">donationId <code>{don.data.donationId}</code> · paymentId <code>{don.data.paymentId}</code> · consentId <code>{don.data.consentId}</code></td></tr>
+                      {don.data.refund && <tr><td>Devolução</td><td>R$ {don.data.refund.amount} ({don.data.refund.reason}) · <code>{don.data.refund.refundId}</code></td></tr>}
+                    </tbody></table>
+                    <p className="muted small">{don.data.note ?? SETTLEMENT[provider]}</p>
+                  </div>)}
+
+                <div className="cols" style={{ marginTop: 14 }}>
+                  <div className="col">
+                    <h3 className="sub">Requisição (payload pagador/favorecido/pagamento)</h3>
+                    <pre>{JSON.stringify(don.data?.requestPayload ?? donReq ?? {}, null, 2)}</pre>
+                    <div className="row"><button className="btn2" onClick={() => navigator.clipboard.writeText(donCurl)}>Copiar cURL</button></div>
+                    <pre>{donCurl}</pre>
+                    <h3 className="sub" style={{ marginTop: 12 }}>Código JavaScript</h3>
+                    <pre>{donJs}</pre>
+                  </div>
+                  <div className="col">
+                    <h3 className="sub">Resposta</h3>
+                    <p className="muted small">HTTP {don.status} · env={env} · provider={provider}</p>
+                    <details open={!don.data?.missing}>
+                      <summary className="small">JSON técnico completo</summary>
+                      <pre>{JSON.stringify(don.data, null, 2)}</pre>
+                    </details>
+                  </div>
+                </div>
+              </>)}
           </section>
 
           <section className="panel">

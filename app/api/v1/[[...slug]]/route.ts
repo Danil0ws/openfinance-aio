@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FLOWS, MOCK, store, adaptersStatus, discovery, dcr, createConsent, approveConsent, createPayment, pixAutomatic, createEnrollment, participants } from "@/lib/core";
+import { FLOWS, MOCK, store, adaptersStatus, discovery, dcr, createConsent, approveConsent, createPayment, pixAutomatic, createEnrollment, participants, createDonation, approveDonation, getDonation, cancelDonation, refundDonation, DONATION_SCOPES, DONATION_STEPS, SETTLEMENT, donationEfiPayload } from "@/lib/core";
 import { parseEnv, parseProvider, environmentsStatus, EfiClient, PluggyClient, ProviderError, audit, auditLog, PLANS, createApiKey, checkRateLimit, type EnvName, type ProviderName } from "@/lib/providers";
 
 export const dynamic = "force-dynamic";
@@ -30,14 +30,33 @@ async function handle(req: NextRequest, slug: string[]) {
   if (path === "plans") return J({ plans: PLANS, note: "Planos da ferramenta (estrutura pronta, sem cobrança ativa). Efí e Pluggy têm planos/contratos próprios — esta ferramenta não revende acesso a eles; você usa suas credenciais." });
   if (path === "keys" && req.method === "POST") return J(createApiKey(body?.plan), 201);
   if (path === "audit") return J({ audit: auditLog.filter((a) => !q.get("env") || a.env === q.get("env")) });
+  const dm = path.match(/^donations\/(.+?)(\/(approve|cancel|refund))?$/);
+  if (dm) {
+    const did = decodeURIComponent(dm[1]);
+    if (provider !== "mock") {
+      if (provider === "efi" && dm[3] === "refund") return wrap("donation.efi.refund", () => new EfiClient(env).refund(did, body?.amount), body?.amount);
+      if (provider === "efi" && dm[3] === "cancel") return wrap("donation.efi.cancel", () => new EfiClient(env).cancelScheduled(did, !!body?.recurring));
+      if (provider === "pluggy" && !dm[3]) return wrap("donation.pluggy.get", () => new PluggyClient(env).getPaymentRequest(did));
+      return J({ error: "Aprovação simulada só existe no mock. Via Efí/Pluggy o pagador aprova no banco detentor (redirect retornado na iniciação); consulte o status pelo id do pagamento.", code: "approval_at_payer_bank", env, provider }, 422);
+    }
+    const fn = dm[3] === "approve" ? () => approveDonation(did, body) : dm[3] === "cancel" ? () => cancelDonation(did)
+      : dm[3] === "refund" ? () => refundDonation(did, body) : () => getDonation(did);
+    const r: any = fn();
+    if (!r) return J({ error: "doação não encontrada" }, 404);
+    audit(env, provider, "donation." + (dm[3] ?? "get"), r.error ? "erro" : "ok", r.amount);
+    return J({ donation: true, env, provider, settlement: SETTLEMENT.mock, ...r }, r.error ? 422 : 200);
+  }
   if (path === "donations" && req.method === "POST") {
     const amount = String(body?.amount ?? process.env.DONATION_AMOUNT ?? "0.01");
     const creditor = body?.creditor ?? (process.env.DONATION_PIX_KEY ? { key: process.env.DONATION_PIX_KEY, name: process.env.DONATION_CREDITOR_NAME || "Doação" } : undefined);
-    const input = { ...body, type: "immediate", amount, creditor, description: body?.description ?? "Doação de teste OpenFinance AIO", remittanceInformation: "Doação de teste" };
-    if (provider === "efi") return wrap("donation.efi", () => new EfiClient(env).initiatePix(input), amount);
-    if (provider === "pluggy") return wrap("donation.pluggy", () => new PluggyClient(env).paymentRequest({ ...input, recipientId: body?.recipientId ?? process.env.DONATION_RECIPIENT_ID }), amount);
-    audit(env, provider, "donation.mock", "ok", amount);
-    return J({ donation: true, env, provider, amount, payment: createPayment(input), note: "Doação simulada no sandbox. Para R$ 0,01 real: provider=efi ou pluggy + env=production + confirmProduction:true + credenciais configuradas." }, 201);
+    const type = ["scheduled", "recurring"].includes(body?.type) ? body.type : "immediate";
+    const input = { ...body, type, amount, creditor, description: body?.description ?? "Doação de teste OpenFinance AIO", remittanceInformation: body?.description ?? "Doação de teste" };
+    const meta = { donation: true, env, provider, amount, type, scopes: DONATION_SCOPES, steps: DONATION_STEPS, settlement: SETTLEMENT[provider as keyof typeof SETTLEMENT] ?? SETTLEMENT.mock, requestPayload: donationEfiPayload(input) };
+    if (provider === "efi") return wrap("donation.efi", async () => ({ ...meta, approval: { mode: "redirect_banco_pagador", note: "Redirecione o pagador para a redirectURI retornada pela Efí; ele aprova no banco detentor e o valor liquida na conta Efí do recebedor." }, result: await new EfiClient(env).initiatePix(input) }), amount);
+    if (provider === "pluggy") return wrap("donation.pluggy", async () => ({ ...meta, approval: { mode: "redirect_banco_pagador", note: "A Pluggy retorna a URL de autorização; o pagador aprova no banco detentor e o valor vai ao recipient configurado." }, result: await new PluggyClient(env).paymentRequest({ ...input, recipientId: body?.recipientId ?? process.env.DONATION_RECIPIENT_ID }) }), amount);
+    const d: any = createDonation(input);
+    audit(env, provider, "donation.mock.create", d.error ? "erro" : "ok", amount);
+    return J({ ...meta, ...d, note: "Jornada simulada completa: aprove na etapa 3 (user-ok/password-ok/MFA 123456) para liquidar. Para R$ 0,01 real: provider=efi ou pluggy + env=production + confirmProduction:true + credenciais." }, d.error ? 422 : 201);
   }
   if (path === "connect/token" && req.method === "POST") {
     if (provider === "pluggy") return wrap("connect.token", () => new PluggyClient(env).connectToken(body));

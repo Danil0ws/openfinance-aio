@@ -246,3 +246,129 @@ export async function participants(env: DirectoryEnv = "sandbox", fetchFn: typeo
     return { source: "fallback-mock", environment: env, directory: dir, count: MOCK.participantsFallback.length, participants: MOCK.participantsFallback, note: `Diretório ${env} indisponível nesta chamada — fallback mock rotulado, não é a lista oficial.` };
   }
 }
+
+// ---------- doação Pix estilo portal de integração (ex.: exemplo Efí) ----------
+// Jornada: 1 configurar -> 2 criar consentimento/iniciação -> 3 pagador aprova
+// no banco detentor (redirect) -> 4 status PDNG->ACCP/RJCT -> 5 comprovante.
+// Payload no padrão público Efí: pagador / favorecido / pagamento.
+export const DONATION_SCOPES = ["gn.opb.participants.read", "gn.opb.payment.pix.send", "gn.opb.payment.pix.read", "gn.opb.payment.pix.cancel", "gn.opb.payment.pix.refund"];
+export const DONATION_STEPS = [
+  { n: 1, id: "configurar", title: "Configurar", desc: "Valor, recebedor (chave Pix), pagador e banco detentor da conta do pagador." },
+  { n: 2, id: "iniciar", title: "Criar consentimento / iniciação", desc: "POST /api/v1/donations cria o consentimento de pagamento e a iniciação (status PDNG)." },
+  { n: 3, id: "aprovar", title: "Aprovar no banco do pagador", desc: "Redirect para o banco detentor: login + MFA. No mock, tela simulada user-ok / password-ok / MFA 123456." },
+  { n: 4, id: "status", title: "Acompanhar status", desc: "PDNG (pendente) → ACCP (liquidado, com endToEndId) ou RJCT (rejeitado). Agendado/recorrente: SCHEDULED até a data." },
+  { n: 5, id: "comprovante", title: "Comprovante", desc: "Resumo da doação; cancelar (antes de liquidar) ou devolver (após liquidar) quando aplicável." },
+];
+
+export function detectKeyType(key: string): string {
+  const k = (key || "").trim();
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(k)) return "EMAIL";
+  if (/^\+?\d{12,13}$/.test(k.replace(/[\s()-]/g, ""))) return "PHONE";
+  const digits = k.replace(/\D/g, "");
+  if (digits.length === 11 && /^[\d.\-]+$/.test(k)) return "CPF";
+  if (digits.length === 14 && /^[\d.\-/]+$/.test(k)) return "CNPJ";
+  return "EVP";
+}
+
+// Payload público estilo Efí Open Finance (pagador/favorecido/pagamento).
+export function donationEfiPayload(input: any) {
+  const creditor = input.creditor ?? {};
+  const payer = input.payer ?? {};
+  const doc = String(payer.document ?? "").replace(/\D/g, "");
+  const pagamento: any = {
+    valor: String(input.amount ?? "0.01"),
+    infoPagador: input.description ?? input.remittanceInformation ?? "Doação de teste OpenFinance AIO",
+    idProprio: input.clientPaymentId ?? id("doacao").replace(/[^a-zA-Z0-9]/g, "").slice(0, 20),
+  };
+  if (input.type === "scheduled" && input.schedule?.date) pagamento.dataAgendamento = input.schedule.date;
+  if (input.type === "recurring" && input.schedule)
+    pagamento.recorrencia = { tipo: input.schedule.frequency === "WEEKLY" ? "semanal" : "mensal", dataInicio: input.schedule.startDate, quantidade: input.schedule.occurrences ?? 12 };
+  return {
+    pagador: {
+      idParticipante: payer.participantId ?? payer.idParticipante ?? null,
+      ...(doc.length === 14 ? { cnpj: doc } : { cpf: doc || null }),
+      nome: payer.name ?? null,
+    },
+    favorecido: creditor.key
+      ? { chave: creditor.key, tipoChave: creditor.keyType ?? detectKeyType(creditor.key), nome: creditor.name ?? null, documento: creditor.document ?? null }
+      : { nome: creditor.name ?? null, documento: creditor.document ?? null },
+    pagamento,
+  };
+}
+
+const donations: Map<string, any> = (g.__ofaioDonations ??= new Map());
+export const donationStore = donations;
+
+export function createDonation(input: any) {
+  const amount = Number(String(input?.amount ?? "0.01").replace(",", "."));
+  if (!Number.isFinite(amount) || amount <= 0) return { error: "Valor inválido: informe um valor maior que zero (ex.: 0.01)." };
+  const type = ["scheduled", "recurring"].includes(input?.type) ? input.type : "immediate";
+  if (type === "scheduled" && !input?.schedule?.date) return { error: "Pix agendado exige schedule.date (AAAA-MM-DD) futura." };
+  if (type === "recurring" && !input?.schedule?.startDate) return { error: "Pix recorrente exige schedule.startDate, frequency e occurrences." };
+  const consent = createConsent({ permissions: ["PAYMENTS_INITIATE"], loggedUser: { document: { identification: String(input?.payer?.document ?? "").replace(/\D/g, ""), rel: "CPF" } } });
+  const donationId = id("don");
+  const rec: any = {
+    donationId, kind: "donation", type,
+    status: "PDNG", consentStatus: "AWAITING_AUTHORISATION",
+    amount: amount.toFixed(2), currency: "BRL",
+    creditor: input?.creditor ?? null, payer: input?.payer ?? null,
+    description: input?.description ?? "Doação de teste OpenFinance AIO",
+    schedule: input?.schedule ?? null,
+    consentId: consent.consentId, paymentId: id("pay"), endToEndId: null,
+    scopes: DONATION_SCOPES, steps: DONATION_STEPS, currentStep: 3,
+    requestPayload: donationEfiPayload({ ...input, amount: amount.toFixed(2), type }),
+    approval: { mode: "simulated_redirect", bank: input?.payer?.participantName ?? "Banco do pagador (simulado)", url: `/api/v1/donations/${donationId}/approve`, sandboxUser: { user: "user-ok", password: "password-ok", mfa: "123456" }, note: "No fluxo real o pagador é redirecionado ao banco detentor e aprova com login + MFA/biometria; aqui a aprovação é simulada." },
+    timeline: [
+      { at: now(), status: "CONFIGURED", label: "Doação configurada" },
+      { at: now(), status: "PDNG", label: "Consentimento/iniciação criados — aguardando aprovação do pagador" },
+    ],
+    createdAt: now(),
+    note: "Doação simulada no banco mock — nenhum valor real foi movimentado.",
+  };
+  donations.set(donationId, rec);
+  return rec;
+}
+
+export function approveDonation(donationId: string, body: any) {
+  const d = donations.get(donationId);
+  if (!d) return null;
+  if (d.status !== "PDNG") return { error: `Doação já está ${d.status}; aprovação só vale em PDNG.` };
+  if (body?.decision === "reject") {
+    d.status = "RJCT"; d.consentStatus = "REJECTED"; d.currentStep = 5;
+    d.timeline.push({ at: now(), status: "RJCT", label: "Pagador recusou no banco detentor" });
+    return d;
+  }
+  if (body?.mfa && body.mfa !== "123456") return { error: "MFA inválido no sandbox (use 123456)." };
+  if (body?.user && body.user !== "user-ok") return { error: "Usuário sandbox inválido (use user-ok)." };
+  const c = store.consents.get(d.consentId); if (c) c.status = "AUTHORISED";
+  d.consentStatus = "AUTHORISED"; d.authorisedAt = now();
+  const scheduled = d.type === "scheduled" || d.type === "recurring";
+  d.status = scheduled ? "SCHEDULED" : "ACCP";
+  d.endToEndId = scheduled ? null : e2e();
+  d.currentStep = scheduled ? 4 : 5;
+  d.timeline.push({ at: now(), status: "AUTHORISED", label: "Pagador aprovou no banco detentor (login + MFA)" });
+  d.timeline.push({ at: now(), status: d.status, label: scheduled ? "Agendamento confirmado — liquida na data" : "Pix liquidado — endToEndId gerado" });
+  return d;
+}
+
+export function getDonation(donationId: string) { return donations.get(donationId) ?? null; }
+
+export function cancelDonation(donationId: string) {
+  const d = donations.get(donationId);
+  if (!d) return null;
+  if (d.status === "ACCP") return { error: "Doação já liquidada não pode ser cancelada; use devolução (refund)." };
+  if (!["PDNG", "SCHEDULED"].includes(d.status)) return { error: `Status ${d.status} não permite cancelamento.` };
+  d.status = "CANC"; d.currentStep = 5;
+  d.timeline.push({ at: now(), status: "CANC", label: "Cancelada antes da liquidação" });
+  return d;
+}
+
+export function refundDonation(donationId: string, body: any) {
+  const d = donations.get(donationId);
+  if (!d) return null;
+  if (d.status !== "ACCP") return { error: "Devolução só após liquidação (ACCP)." };
+  d.status = "REFUNDED"; d.currentStep = 5;
+  d.refund = { amount: String(body?.amount ?? d.amount), reason: body?.reason ?? "MD06", refundId: id("ref"), at: now() };
+  d.timeline.push({ at: now(), status: "REFUNDED", label: `Devolução de R$ ${d.refund.amount} (${d.refund.reason})` });
+  return d;
+}

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FLOWS, MOCK, adaptersStatus, discovery, dcr, createConsent, approveConsent, createPayment, pixAutomatic, createEnrollment, participants, store } from "@/lib/core";
+import { FLOWS, MOCK, adaptersStatus, discovery, dcr, createConsent, approveConsent, createPayment, pixAutomatic, createEnrollment, participants, store, createDonation, approveDonation, DONATION_SCOPES, DONATION_STEPS } from "@/lib/core";
 import { parseEnv, parseProvider, environmentsStatus, EfiClient, PluggyClient, PLANS, audit } from "@/lib/providers";
 
 export const dynamic = "force-dynamic";
@@ -26,7 +26,8 @@ const TOOLS = [
   { name: "cancel_payment", description: "Cancela pagamento agendado.", inputSchema: { type: "object", properties: { paymentId: { type: "string" } }, required: ["paymentId"] } },
   { name: "refund_payment", description: "Devolve Pix liquidado (total/parcial).", inputSchema: { type: "object", properties: { paymentId: { type: "string" }, amount: { type: "string" } }, required: ["paymentId"] } },
   { name: "environments_status", description: "Ambientes sandbox/produção e quais credenciais Efí/Pluggy faltam (sem expor valores).", inputSchema: { type: "object", properties: {} } },
-  { name: "donate_one_cent", description: "Doação Pix de R$0,01 (editável). env=sandbox|production, provider=mock|efi|pluggy. Produção exige confirmProduction=true.", inputSchema: { type: "object", properties: { amount: { type: "string" }, env: { type: "string", enum: ["sandbox", "production"] }, provider: { type: "string", enum: ["mock", "efi", "pluggy"] }, confirmProduction: { type: "boolean" }, creditorKey: { type: "string" }, recipientId: { type: "string" } } } },
+  { name: "donate_one_cent", description: "Doação Pix completa estilo exemplo Efí (R$0,01 editável): cria consentimento/iniciação PDNG com pagador/favorecido/pagamento; no mock aprove com approve_donation. env/provider; produção exige confirmProduction=true.", inputSchema: { type: "object", properties: { amount: { type: "string" }, env: { type: "string", enum: ["sandbox", "production"] }, provider: { type: "string", enum: ["mock", "efi", "pluggy"] }, confirmProduction: { type: "boolean" }, creditorKey: { type: "string" }, recipientId: { type: "string" } } } },
+  { name: "approve_donation", description: "Aprova/recusa doação mock na tela simulada do banco pagador (user-ok/password-ok/MFA 123456) -> ACCP/RJCT com endToEndId.", inputSchema: { type: "object", properties: { donationId: { type: "string" }, decision: { type: "string", enum: ["approve", "reject"] }, mfa: { type: "string" } }, required: ["donationId"] } },
   { name: "connect_account", description: "Token p/ conectar conta (Pluggy Connect) ou demonstração sandbox user-ok.", inputSchema: { type: "object", properties: { env: { type: "string" }, provider: { type: "string" } } } },
   { name: "list_plans", description: "Planos da ferramenta (Free/Dev/Pro) e limites.", inputSchema: { type: "object", properties: {} } },
   { name: "adapters_status", description: "Estado dos adaptadores (mock/Efí/Pluggy/mock-bank).", inputSchema: { type: "object", properties: {} } },
@@ -46,8 +47,9 @@ async function callTool(name: string, a: any) {
     audit(env, provider, "mcp.donation", "ok", amount);
     if (provider === "efi") return await new EfiClient(env).initiatePix(input);
     if (provider === "pluggy") return await new PluggyClient(env).paymentRequest({ ...input, recipientId: a.recipientId ?? process.env.DONATION_RECIPIENT_ID });
-    return { donation: true, env, provider, amount, payment: createPayment(input) };
+    return { donation: true, env, provider, amount, scopes: DONATION_SCOPES, steps: DONATION_STEPS, ...createDonation(input) };
   }
+  if (name === "approve_donation") return approveDonation(a.donationId, { user: "user-ok", password: "password-ok", mfa: a.mfa ?? "123456", decision: a.decision }) ?? { error: "doação não encontrada" };
   if (provider === "efi" && name === "initiate_pix") return await new EfiClient(env).initiatePix({ ...a, creditor: { key: a.creditorKey, name: a.creditorName } });
   if (provider === "pluggy" && name === "initiate_pix") return await new PluggyClient(env).paymentRequest(a);
   if (provider === "pluggy" && ["get_accounts","get_investments","get_loans","get_identity"].includes(name)) {

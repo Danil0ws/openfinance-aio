@@ -103,3 +103,37 @@ certificação da Raidiam (Registering against the Mock Bank).
 3. Token emitido → `GET /api/v1/data/*` (contas, extrato, cartões, crédito,
    investimentos, câmbio, seguros, previdência, identidade).
 4. `DELETE /api/v1/consents/{id}` revoga.
+
+## Doação Pix de R$ 0,01 — jornada completa (estilo exemplo Efí)
+
+Mesma jornada do exemplo público de integração Pix Open Finance da Efí
+(configurar → consentimento/iniciação → aprovação no banco do pagador →
+status → comprovante), implementada de forma original:
+
+1. **Configurar**: valor (padrão `0.01`), forma (imediato/agendado/
+   recorrente + data/frequência/parcelas), chave Pix do recebedor + tipo
+   (detectado: EMAIL/CPF/CNPJ/PHONE/EVP), nome/documento do recebedor,
+   nome/documento do pagador e **banco do pagador** escolhido da lista de
+   participantes do diretório do ambiente (`GET /api/v1/participants`).
+2. **Criar consentimento/iniciação**: `POST /api/v1/donations?env=&provider=`
+   com payload no padrão público Efí `pagador` (`idParticipante`, `cpf|cnpj`)
+   / `favorecido` (`chave`) / `pagamento` (`valor`, `infoPagador`,
+   `idProprio`, `dataAgendamento`/`recorrencia`). Escopos:
+   `gn.opb.participants.read`, `gn.opb.payment.pix.send/read/cancel/refund`.
+   Resposta nasce `PDNG` aguardando aprovação.
+3. **Aprovar no banco do pagador**: no real, redirect para o banco detentor
+   (login + MFA/biometria). No mock, tela simulada e
+   `POST /api/v1/donations/{id}/approve` com `user-ok`/`password-ok`/MFA
+   `123456` (ou `decision:"reject"` → `RJCT`).
+4. **Status**: `GET /api/v1/donations/{id}` — `PDNG → ACCP` (com
+   `endToEndId`) ou `RJCT`; agendado/recorrente fica `SCHEDULED` até a data.
+   Timeline completa vem na resposta.
+5. **Comprovante**: resumo com valor, pagador/banco, recebedor/chave,
+   `donationId`/`paymentId`/`consentId`/`endToEndId`.
+   `POST .../cancel` antes de liquidar; `POST .../refund` após `ACCP`.
+
+Liquidação: via **Efí** o valor cai na conta Efí do recebedor; via
+**Pluggy** vai ao recipient configurado, com aprovação no banco detentor.
+Produção mantém a trava `confirmProduction:true` e, sem credenciais,
+responde 503 guiado listando as envs que faltam. MCP: `donate_one_cent`
+cria a jornada e `approve_donation` aprova/recusa no mock.
