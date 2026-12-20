@@ -41,3 +41,25 @@ test("pix automático cria consentimento + cobrança", () => {
 test("dados mock completos", () => {
   assert.ok(MOCK.accounts.length && MOCK.transactions.length && MOCK.cards.length && MOCK.loans.length && MOCK.investments.length);
 });
+
+import { DIRECTORY, PAYMENT_GUIDES, SETTLEMENT, participants } from "../lib/core.ts";
+test("diretório troca fonte por ambiente (sandbox x produção)", async () => {
+  const seen: string[] = [];
+  const fake = async (url: any) => { seen.push(String(url)); return { ok: true, json: async () => [{ OrganisationName: "Banco X", Status: "Active", OrganisationId: "1" }] }; };
+  const sb: any = await participants("sandbox", fake as any);
+  const pr: any = await participants("production", fake as any);
+  assert.equal(seen[0], DIRECTORY.sandbox.dataUrl);
+  assert.equal(seen[1], DIRECTORY.production.dataUrl);
+  assert.equal(sb.environment, "sandbox"); assert.equal(pr.environment, "production");
+  assert.equal(sb.participants[0].organisationName, "Banco X");
+  const down: any = await participants("sandbox", (async () => { throw new Error("down"); }) as any);
+  assert.equal(down.source, "fallback-mock");
+});
+test("guias Pix completos e distinção Efí x Pluggy", () => {
+  for (const id of ["pix-immediate", "pix-scheduled", "pix-recurring", "pix-automatic", "jsr-payment"]) {
+    assert.ok(PAYMENT_GUIDES[id].steps.length >= 4, id);
+    assert.ok(PAYMENT_GUIDES[id].cancelRefund.length > 10, id);
+  }
+  assert.match(SETTLEMENT.efi, /conta Efí do recebedor/);
+  assert.match(SETTLEMENT.pluggy, /recipient/);
+});

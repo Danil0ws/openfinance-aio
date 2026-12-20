@@ -10,7 +10,7 @@ export type Flow = {
 
 export const FLOWS: Flow[] = [
   // Diretório / discovery / DCR
-  { id: "participants", group: "Diretório & Discovery", title: "Participantes do Open Finance", method: "GET", path: "/api/v1/participants", desc: "Diretório público real de participantes (com fallback mock se a fonte estiver fora).", phase: "Fase 1 · dados abertos", real: "publico" },
+  { id: "participants", group: "Diretório & Discovery", title: "Participantes do Open Finance", method: "GET", path: "/api/v1/participants", desc: "Diretório oficial de participantes do ambiente selecionado (sandbox ou produção), com fallback mock rotulado se a fonte estiver fora.", phase: "Fase 1 · dados abertos", real: "publico" },
   { id: "discovery", group: "Diretório & Discovery", title: "Discovery (OIDC/FAPI-BR)", method: "GET", path: "/api/v1/discovery", desc: "Documento .well-known/openid-configuration do banco mock: endpoints, escopos, PAR, mTLS.", phase: "Infraestrutura", real: "mock" },
   { id: "dcr", group: "Diretório & Discovery", title: "DCR — registro dinâmico de cliente", method: "POST", path: "/api/v1/dcr/register", desc: "Simula Dynamic Client Registration com SSA do diretório (como no mock-bank da Raidiam).", phase: "Infraestrutura", real: "mock", body: { softwareStatement: "ssa-mock-eyJhbGciOiJQUzI1NiJ9...", redirectUris: ["https://app.exemplo.com.br/callback"], scopes: ["openid", "accounts", "payments"] } },
   { id: "adapters", group: "Diretório & Discovery", title: "Adaptadores configurados", method: "GET", path: "/api/v1/adapters", desc: "Estado dos adaptadores por env: mock, Efí, Pluggy e mock-bank externo (sem expor segredos).", phase: "Infraestrutura", real: "mock" },
@@ -42,6 +42,62 @@ export const FLOWS: Flow[] = [
   { id: "payment-cancel", group: "Pagamentos Pix", title: "Cancelar pagamento agendado", method: "POST", path: "/api/v1/payments/{paymentId}/cancel", desc: "Cancela Pix agendado/recorrente ainda não liquidado (gn.opb.payment.pix.cancel).", phase: "Fase 3", real: "mock", scopes: ["gn.opb.payment.pix.cancel"], body: {} },
   { id: "payment-refund", group: "Pagamentos Pix", title: "Devolução Pix", method: "POST", path: "/api/v1/payments/{paymentId}/refund", desc: "Solicita devolução total/parcial de Pix liquidado (gn.opb.payment.pix.refund).", phase: "Fase 3", real: "mock", scopes: ["gn.opb.payment.pix.refund"], body: { amount: "49.90", reason: "MD06" } },
 ];
+
+
+// ---------- diretório oficial por ambiente + guias de pagamento ----------
+export type DirectoryEnv = "sandbox" | "production";
+export const DIRECTORY = {
+  sandbox: { dataUrl: "https://data.sandbox.directory.openbankingbrasil.org.br/participants", webUrl: "https://web.sandbox.directory.openbankingbrasil.org.br/participants", label: "Diretório sandbox do Open Finance Brasil" },
+  production: { dataUrl: "https://data.directory.openbankingbrasil.org.br/participants", webUrl: "https://web.directory.openbankingbrasil.org.br/participants", label: "Diretório de produção do Open Finance Brasil" },
+} as const;
+
+export const SETTLEMENT = {
+  efi: "Via Efí: a Efí é a iniciadora (ITP) e o valor liquida na conta Efí do recebedor configurada na aplicação/chave Pix — não é uma transferência genérica para qualquer conta via diretório.",
+  pluggy: "Via Pluggy: roda no ambiente Open Finance — no sandbox, diretório/mock bank de testes; em produção, o pagador aprova no banco detentor da conta dele e o valor vai para o recipient configurado na Pluggy.",
+  mock: "No mock: simulação local, nenhum valor se move.",
+} as const;
+
+export type PaymentGuide = { id: string; title: string; prerequisites: string[]; steps: string[]; status: string; cancelRefund: string };
+const basePrereq = [
+  "Escolha Sandbox para testar (mock ou credenciais sandbox) e só use Produção com credenciais reais e confirmação explícita.",
+  "Efí: aplicação com escopos gn.opb.* + certificado do ambiente nas envs EFI_SANDBOX_* / EFI_PRODUCTION_*.",
+  "Pluggy: aplicação no dashboard, Payment Initiation habilitado e recipient criado (PLUGGY_*_RECIPIENT_ID).",
+];
+export const PAYMENT_GUIDES: Record<string, PaymentGuide> = {
+  "pix-immediate": { id:"pix-immediate", title:"Pix imediato — passo a passo", prerequisites: basePrereq, steps:[
+    "1. Confira valor, chave/conta do recebedor e quem recebe (Efí: conta Efí do recebedor; Pluggy: recipient configurado).",
+    "2. Crie a iniciação: POST /api/v1/payments/pix?env=sandbox&provider=mock|efi|pluggy com type=immediate, amount e creditor.",
+    "3. Consentimento/aprovação: no mock aprove o consentimento simulado; via Efí/Pluggy o pagador é redirecionado e aprova/autentica no banco detentor da conta dele.",
+    "4. Guarde paymentId e endToEndId retornados.",
+    "5. Consulte GET /api/v1/payments/{paymentId} até ACCP (liquidado) ou RJCT (rejeitado)."], status:"PDNG = pendente de aprovação/liquidação · ACCP = aceito/liquidado · RJCT = rejeitado.", cancelRefund:"Imediato liquidado não cancela: use POST /api/v1/payments/{id}/refund para devolução total/parcial." },
+  "pix-scheduled": { id:"pix-scheduled", title:"Pix agendado único — passo a passo", prerequisites: basePrereq, steps:[
+    "1. Defina valor, recebedor e schedule.date futura (respeite o limite de agendamento do banco detentor).",
+    "2. Crie com POST /api/v1/payments/pix type=scheduled e schedule.date.",
+    "3. Pagador aprova o consentimento/agendamento no banco detentor (mock: aprovação simulada).",
+    "4. Guarde paymentId; status inicial SCHEDULED/PDNG.",
+    "5. Na data, o banco detentor liquida; consulte GET /api/v1/payments/{paymentId} para confirmar ACCP e endToEndId."], status:"SCHEDULED/PDNG = agendado · ACCP = liquidado na data · CANC = cancelado · RJCT = rejeitado/sem saldo.", cancelRefund:"Antes da liquidação: POST /api/v1/payments/{id}/cancel. Depois de liquidado, só devolução via /refund." },
+  "pix-recurring": { id:"pix-recurring", title:"Pix agendado recorrente — passo a passo", prerequisites: basePrereq, steps:[
+    "1. Defina valor, recebedor, schedule.startDate, frequency (ex.: MONTHLY) e occurrences.",
+    "2. Crie com POST /api/v1/payments/pix type=recurring.",
+    "3. Pagador aprova a recorrência uma vez no banco detentor (mock: aprovação simulada).",
+    "4. Guarde paymentId e acompanhe cada parcela pelo status/consulta.",
+    "5. Para parar parcelas futuras, cancele a recorrência antes da próxima liquidação."], status:"Cada parcela: SCHEDULED → ACCP/RJCT. Recorrência cancelada: CANC nas parcelas futuras.", cancelRefund:"POST /api/v1/payments/{id}/cancel cancela parcelas futuras; parcela já liquidada só via /refund." },
+  "pix-automatic": { id:"pix-automatic", title:"Pix Automático — passo a passo", prerequisites: basePrereq, steps:[
+    "1. Recebedor/empresa cria a adesão: POST /api/v1/payments/pix-automatic com valor, periodicidade e primeira data.",
+    "2. Pagador aprova o consentimento de Pix Automático uma única vez no banco detentor.",
+    "3. Nas datas seguintes, as instruções de pagamento debitam sem nova aprovação, dentro dos limites do consentimento.",
+    "4. Consulte status de cada cobrança e trate rejeições (sem saldo/limite).",
+    "5. Pagador pode revogar o consentimento; cobranças futuras param."], status:"Consentimento AUTHORISED/REVOKED · cobrança ACCP/RJCT por ciclo.", cancelRefund:"Cancele a cobrança futura ou revogue o consentimento; cobrança liquidada só via devolução." },
+  "jsr-enrollment": { id:"jsr-enrollment", title:"JSR/biometria — enrollment", prerequisites: basePrereq, steps:[
+    "1. POST /api/v1/enrollments com deviceId e limites diário/transacional.",
+    "2. Usuário confirma o vínculo do dispositivo no banco detentor (biometria).",
+    "3. Guarde enrollmentId ativo para pagar sem redirecionamento."], status:"ACTIVE = vínculo pronto · REVOKED/EXPIRED = refazer enrollment.", cancelRefund:"Revogue o vínculo para impedir novos pagamentos JSR." },
+  "jsr-payment": { id:"jsr-payment", title:"JSR/biometria — pagamento", prerequisites: basePrereq, steps:[
+    "1. Garanta enrollment ACTIVE (fluxo anterior).",
+    "2. POST /api/v1/payments/pix type=jsr com amount, creditor e enrollmentId.",
+    "3. Usuário confirma com biometria no dispositivo, sem redirecionar ao banco.",
+    "4. Consulte GET /api/v1/payments/{paymentId} até ACCP/RJCT."], status:"ACCP = liquidado · RJCT = rejeitado (limite/biometria/saldo).", cancelRefund:"Liquidado não cancela; use /refund." },
+};
 
 // ---------- estado sandbox em memória ----------
 type Store = { consents: Map<string, any>; payments: Map<string, any>; enrollments: Map<string, any>; clients: Map<string, any>; seq: number };
@@ -178,14 +234,15 @@ export function createEnrollment(body: any) {
   return rec;
 }
 
-export async function participants() {
+export async function participants(env: DirectoryEnv = "sandbox", fetchFn: typeof fetch = fetch) {
+  const dir = DIRECTORY[env] ?? DIRECTORY.sandbox;
   try {
-    const r = await fetch("https://data.directory.openbankingbrasil.org.br/participants", { signal: AbortSignal.timeout(8000), headers: { accept: "application/json" } });
+    const r = await fetchFn(dir.dataUrl, { signal: AbortSignal.timeout(8000), headers: { accept: "application/json" } });
     if (!r.ok) throw new Error(String(r.status));
     const data: any = await r.json();
     const list = Array.isArray(data) ? data : data?.data ?? [];
-    return { source: "diretorio-publico-real", count: list.length, participants: list.slice(0, 50).map((p: any) => ({ organisationName: p.OrganisationName ?? p.organisationName ?? p.name, status: p.Status ?? p.status, organisationId: p.OrganisationId ?? p.organisationId })) };
+    return { source: "diretorio-oficial", environment: env, directory: dir, count: list.length, participants: list.slice(0, 50).map((p: any) => ({ organisationName: p.OrganisationName ?? p.organisationName ?? p.name, status: p.Status ?? p.status, organisationId: p.OrganisationId ?? p.organisationId })) };
   } catch {
-    return { source: "fallback-mock", count: MOCK.participantsFallback.length, participants: MOCK.participantsFallback };
+    return { source: "fallback-mock", environment: env, directory: dir, count: MOCK.participantsFallback.length, participants: MOCK.participantsFallback, note: `Diretório ${env} indisponível nesta chamada — fallback mock rotulado, não é a lista oficial.` };
   }
 }

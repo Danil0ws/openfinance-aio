@@ -14,7 +14,7 @@ num lugar só. Open source (MIT), feita para rodar na Vercel.
 
 | Área | Cobertura |
 |---|---|
-| Diretório & discovery | Participantes (diretório público real, fallback mock), discovery OIDC/FAPI-BR, DCR com SSA |
+| Diretório & discovery | Participantes (diretório oficial por ambiente: sandbox/produção, fallback mock rotulado), discovery OIDC/FAPI-BR, DCR com SSA |
 | Consentimento | Criar, aprovar (login + MFA simulado), consultar, revogar |
 | Dados (Fase 2) | Identidade, contas, saldos, extrato, cartões/faturas, crédito, investimentos, câmbio, seguros, previdência |
 | Pix (Fase 3) | Imediato, agendado, recorrente, **Pix Automático**, **JSR/Pix por biometria** (enrollment + pagamento), consulta, cancelamento, devolução |
@@ -132,3 +132,14 @@ Status sem vazar valores: `GET /api/v1/environments`. Auditoria:
    `PLUGGY_SANDBOX_*`/`PLUGGY_PRODUCTION_*`; pagamentos exigem habilitar
    Payment Initiation e criar um recipient (`POST /api/v1/pluggy/recipients`).
 3. Testar no sandbox, depois doação de R$ 0,01 em produção com confirmação.
+
+## Diretório por ambiente + guias de pagamento
+
+`GET /api/v1/participants?env=sandbox` usa
+`data.sandbox.directory.openbankingbrasil.org.br/participants`;
+`env=production` usa `data.directory.openbankingbrasil.org.br/participants`
+(links web equivalentes na UI). Guias passo a passo de Pix imediato,
+agendado, recorrente, automático e JSR — incluindo a diferença de destino
+(Efí liquida na conta Efí do recebedor; Pluggy vai ao recipient no
+ambiente Open Finance) — em [docs/fluxos.md](docs/fluxos.md) e na UI de
+cada fluxo.

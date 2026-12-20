@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { FLOWS, type Flow } from "@/lib/core";
+import { FLOWS, DIRECTORY, PAYMENT_GUIDES, SETTLEMENT, type Flow } from "@/lib/core";
 
 type Env = "sandbox" | "production";
 type Provider = "mock" | "efi" | "pluggy";
@@ -10,7 +10,8 @@ export default function Page() {
   const [provider, setProvider] = useState<Provider>("mock");
   const [sel, setSel] = useState<Flow>(FLOWS[4]);
   const [body, setBody] = useState(JSON.stringify(FLOWS[4].body ?? {}, null, 2));
-  const [out, setOut] = useState("");
+  const [out, setOut] = useState<any>(null);
+  const [sideOpen, setSideOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [ctx, setCtx] = useState<{ consentId?: string; paymentId?: string; enrollmentId?: string }>({});
   const [envs, setEnvs] = useState<any>(null);
@@ -30,7 +31,7 @@ export default function Page() {
     setSel(f);
     let b = JSON.stringify(f.body ?? {}, null, 2);
     if (ctx.enrollmentId) b = b.replace("{enrollmentId}", ctx.enrollmentId);
-    setBody(b); setOut("");
+    setBody(b); setOut(null); setSideOpen(false);
   }
   const resolvedPath = sel.path.replace("{consentId}", ctx.consentId ?? "{consentId}").replace("{paymentId}", ctx.paymentId ?? "{paymentId}");
   const sep = resolvedPath.includes("?") ? "&" : "?";
@@ -42,15 +43,15 @@ export default function Page() {
     try {
       const r = await fetch(path, { method, headers: { "Content-Type": "application/json", ...(apiKey ? { "x-api-key": apiKey } : {}) }, body: payload === undefined ? undefined : JSON.stringify(payload) });
       const data = await r.json();
-      setOut(`HTTP ${r.status} · env=${env} · provider=${provider}\n\n` + JSON.stringify(data, null, 2));
+      setOut({ status: r.status, env, provider, data });
       setCtx((c) => ({ ...c, consentId: data.consentId ?? data.automaticConsent?.consentId ?? c.consentId, paymentId: data.paymentId ?? data.firstPayment?.paymentId ?? data.data?.identificadorPagamento ?? c.paymentId, enrollmentId: data.enrollmentId ?? c.enrollmentId }));
       return data;
-    } catch (e: any) { setOut("Erro: " + e.message); }
+    } catch (e: any) { setOut({ status: 0, env, provider, data: { error: e.message } }); }
     finally { setBusy(false); }
   }
   const run = () => {
     let payload: any = {};
-    try { payload = sel.method === "GET" || sel.method === "DELETE" ? undefined : JSON.parse(body || "{}"); } catch { setOut("JSON inválido no request body."); return; }
+    try { payload = sel.method === "GET" || sel.method === "DELETE" ? undefined : JSON.parse(body || "{}"); } catch { setOut({ status: 0, env, provider, data: { error: "JSON inválido no request body." } }); return; }
     if (payload && prod) payload.confirmProduction = confirmProd;
     call(fullPath, sel.method, payload);
   };
@@ -63,6 +64,7 @@ export default function Page() {
   return (
     <>
       <header className="top">
+        <button className="btn2 menubtn" aria-expanded={sideOpen} onClick={() => setSideOpen(!sideOpen)}>☰ Fluxos</button>
         <div className="logo">OpenFinance <span>AIO</span></div>
         <nav className="row" style={{ margin: 0 }}>
           <a href="/api/v1/openapi.json" target="_blank">OpenAPI</a>
@@ -84,7 +86,7 @@ export default function Page() {
         </div>
       </header>
       <div className="wrap">
-        <aside className="side">
+        <aside className={"side" + (sideOpen ? " open" : "")}>
           {groups.map((g) => (
             <div key={g}><h3>{g}</h3>
               {FLOWS.filter((f) => f.group === g).map((f) => (
@@ -105,11 +107,29 @@ export default function Page() {
             <h1>{sel.title}</h1>
             <p className="muted">{sel.desc}</p>
             {sel.scopes && <p className="muted small">Escopos: {sel.scopes.map((s) => <code key={s} style={{ marginRight: 8 }}>{s}</code>)}</p>}
+            {sel.id === "participants" && (
+              <div className="notice" style={{ marginTop: 12 }}>
+                Fonte do ambiente <b>{env}</b>: <a href={DIRECTORY[env].dataUrl} target="_blank" rel="noreferrer">dados (JSON)</a>
+                {" · "}<a href={DIRECTORY[env].webUrl} target="_blank" rel="noreferrer">diretório web</a>.
+                Trocar Sandbox/Produção no topo troca a fonte. Se a fonte cair, a resposta vem como fallback mock rotulado.
+              </div>)}
+            {(sel.group === "Pagamentos Pix") && (
+              <div className="notice" style={{ marginTop: 12 }}><b>Para onde vai o dinheiro?</b><br />{SETTLEMENT[provider]}</div>)}
+            {PAYMENT_GUIDES[sel.id] && (
+              <details className="guide" open>
+                <summary>{PAYMENT_GUIDES[sel.id].title}</summary>
+                <p className="muted small"><b>Pré-requisitos</b></p>
+                <ul>{PAYMENT_GUIDES[sel.id].prerequisites.map((x) => <li key={x}>{x}</li>)}</ul>
+                <p className="muted small"><b>Execução</b></p>
+                <ol>{PAYMENT_GUIDES[sel.id].steps.map((x) => <li key={x}>{x}</li>)}</ol>
+                <p className="muted small"><b>Status:</b> {PAYMENT_GUIDES[sel.id].status}</p>
+                <p className="muted small"><b>Cancelar/devolver:</b> {PAYMENT_GUIDES[sel.id].cancelRefund}</p>
+              </details>)}
             <div className="path"><span className={"m " + sel.method}>{sel.method}</span>{fullPath}</div>
             {(ctx.consentId || ctx.paymentId || ctx.enrollmentId) && (
               <p className="muted small">Contexto: {ctx.consentId && <>consentId=<code>{ctx.consentId}</code> </>}{ctx.paymentId && <>paymentId=<code>{ctx.paymentId}</code> </>}{ctx.enrollmentId && <>enrollmentId=<code>{ctx.enrollmentId}</code></>}</p>)}
             <div className="cols" style={{ marginTop: 14 }}>
-              <div>
+              <div className="col">
                 <h2>Requisição</h2>
                 {sel.method !== "GET" && sel.method !== "DELETE"
                   ? <textarea value={body} onChange={(e) => setBody(e.target.value)} />
@@ -122,9 +142,25 @@ export default function Page() {
                 </div>
                 <pre>{curl}</pre>
               </div>
-              <div>
+              <div className="col">
                 <h2>Resposta</h2>
-                {out ? <pre>{out}</pre> : <p className="muted">Execute o fluxo para ver a resposta JSON aqui.</p>}
+                {!out ? <p className="muted">Execute o fluxo para ver a resposta JSON aqui.</p> : (
+                  <>
+                    <p className="muted small">HTTP {out.status} · env={out.env} · provider={out.provider}</p>
+                    {out.data?.missing?.length > 0 && (
+                      <div className="notice warn">
+                        <b>Faltam credenciais — nada foi executado.</b>
+                        <p>Configure na Vercel (Settings → Environment Variables) e faça redeploy:</p>
+                        <ul>{out.data.missing.map((m: string) => <li key={m}><code>{m}</code></li>)}</ul>
+                        <p className="small">Passo a passo: <a href="https://github.com/Danil0ws/openfinance-aio/blob/main/docs/credenciais.md" target="_blank" rel="noreferrer">docs/credenciais.md</a>
+                        {" · "}enquanto isso, use provider <b>mock</b> no sandbox para testar o fluxo.</p>
+                      </div>)}
+                    {out.data?.error && !out.data?.missing && <div className="notice warn"><b>Erro:</b> {String(out.data.error)}</div>}
+                    <details open={!out.data?.missing}>
+                      <summary className="small">JSON técnico</summary>
+                      <pre>{JSON.stringify(out.data, null, 2)}</pre>
+                    </details>
+                  </>)}
               </div>
             </div>
           </section>
@@ -134,6 +170,7 @@ export default function Page() {
             <p className="muted">Fluxo pré-configurado para validar a iniciação real com o menor valor. No sandbox roda no mock;
               em produção, via Efí (chave Pix do recebedor) ou Pluggy (recipient configurado), sempre com a confirmação acima.
               Recebedor padrão pode vir de <code>DONATION_PIX_KEY</code> / <code>DONATION_RECIPIENT_ID</code>.</p>
+            <p className="muted small">{SETTLEMENT[provider]}</p>
             <div className="row">
               <label>Valor (R$) <input type="text" value={donation.amount} onChange={(e) => setDonation({ ...donation, amount: e.target.value })} style={{ width: 90 }} /></label>
               <label>Chave Pix do recebedor <input type="text" placeholder="email, CPF, telefone ou EVP" value={donation.key} onChange={(e) => setDonation({ ...donation, key: e.target.value })} style={{ width: 240 }} /></label>

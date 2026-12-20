@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 // agentes executarem os fluxos de Open Finance contra o sandbox/adaptadores.
 const TOOLS = [
   { name: "list_flows", description: "Lista todos os fluxos de Open Finance disponíveis (dados, Pix, consentimento, discovery).", inputSchema: { type: "object", properties: {} } },
-  { name: "list_participants", description: "Lista participantes do diretório público do Open Finance Brasil (fallback mock).", inputSchema: { type: "object", properties: {} } },
+  { name: "list_participants", description: "Lista participantes do diretório oficial do ambiente (env=sandbox|production; fallback mock rotulado).", inputSchema: { type: "object", properties: { env: { type: "string", enum: ["sandbox", "production"] } } } },
   { name: "discovery", description: "Documento de discovery OIDC/FAPI-BR do banco mock.", inputSchema: { type: "object", properties: {} } },
   { name: "register_client_dcr", description: "Registra cliente via DCR simulado com SSA.", inputSchema: { type: "object", properties: { redirectUris: { type: "array", items: { type: "string" } }, scopes: { type: "array", items: { type: "string" } } } } },
   { name: "create_consent", description: "Cria consentimento de dados (Fase 2).", inputSchema: { type: "object", properties: { permissions: { type: "array", items: { type: "string" } } } } },
@@ -57,7 +57,7 @@ async function callTool(name: string, a: any) {
   }
   switch (name) {
     case "list_flows": return FLOWS;
-    case "list_participants": return participants();
+    case "list_participants": return participants(env);
     case "discovery": return discovery();
     case "register_client_dcr": return dcr(a);
     case "create_consent": return createConsent(a);

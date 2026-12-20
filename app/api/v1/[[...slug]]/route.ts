@@ -15,7 +15,7 @@ async function handle(req: NextRequest, slug: string[]) {
   const provider = parseProvider(body?.provider ?? q.get("provider"));
   const J = (d: unknown, st = 200) => json(d, st, env, provider);
   try { checkRateLimit(req.headers.get("x-api-key")); } catch (e: any) { return J({ error: e.message, code: e.code }, e.status ?? 429); }
-  if (env === "production" && provider === "mock" && path !== "health" && path !== "environments")
+  if (env === "production" && provider === "mock" && path !== "health" && path !== "environments" && path !== "participants")
     return J({ error: "Mock não existe em produção. Use provider=efi ou provider=pluggy com credenciais de produção configuradas.", code: "mock_not_in_production" }, 422);
   if (env === "production" && req.method === "POST" && MONEY.test(path)) {
     const confirmed = body?.confirmProduction === true || req.headers.get("x-confirm-production") === "CONFIRMO";
@@ -52,7 +52,7 @@ async function handle(req: NextRequest, slug: string[]) {
     const im = sub.match(/^items\/(.+)$/); if (im) return wrap("pluggy.items.get", () => c.getItem(decodeURIComponent(im[1])));
     return J({ error: "rota pluggy desconhecida", sub }, 404);
   }
-  if (provider === "efi" && path === "participants") return wrap("efi.participants", () => new EfiClient(env).participants());
+  if (provider === "efi" && path === "participants" && q.get("source") === "efi") return wrap("efi.participants", () => new EfiClient(env).participants());
   if (provider === "pluggy" && path.startsWith("data/")) {
     const c = new PluggyClient(env); const itemId = q.get("itemId") ?? body?.itemId ?? ""; const accountId = q.get("accountId") ?? "";
     const need = (v: string, n: string) => { if (!v) throw new ProviderError(422, "missing_param", `Pluggy real exige ?${n}= (conecte uma conta antes).`); };
@@ -90,7 +90,7 @@ async function handle(req: NextRequest, slug: string[]) {
   }
   if (path === "health" || path === "") return json({ ok: true, service: "openfinance-aio", version: "0.2.0", env, provider, environments: "/api/v1/environments", flows: FLOWS.length, docs: "/api/v1/openapi.json", mcp: "/api/mcp" });
   if (path === "flows") return json({ flows: FLOWS });
-  if (path === "participants") return json(await participants());
+  if (path === "participants") return J(await participants(env));
   if (path === "discovery") return json(discovery());
   if (path === "adapters") return json(adaptersStatus());
   if (path === "dcr/register" && req.method === "POST") return json(dcr(body), 201);
