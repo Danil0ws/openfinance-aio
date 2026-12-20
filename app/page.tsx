@@ -2,17 +2,30 @@
 import { useEffect, useMemo, useState } from "react";
 import { FLOWS, type Flow } from "@/lib/core";
 
+type Env = "sandbox" | "production";
+type Provider = "mock" | "efi" | "pluggy";
+
 export default function Page() {
+  const [env, setEnv] = useState<Env>("sandbox");
+  const [provider, setProvider] = useState<Provider>("mock");
   const [sel, setSel] = useState<Flow>(FLOWS[4]);
   const [body, setBody] = useState(JSON.stringify(FLOWS[4].body ?? {}, null, 2));
-  const [out, setOut] = useState<string>("");
+  const [out, setOut] = useState("");
   const [busy, setBusy] = useState(false);
   const [ctx, setCtx] = useState<{ consentId?: string; paymentId?: string; enrollmentId?: string }>({});
-  const [adapters, setAdapters] = useState<any>(null);
+  const [envs, setEnvs] = useState<any>(null);
+  const [confirmProd, setConfirmProd] = useState(false);
+  const [donation, setDonation] = useState({ amount: "0.01", key: "", name: "" });
+  const [apiKey, setApiKey] = useState("");
   const groups = useMemo(() => [...new Set(FLOWS.map((f) => f.group))], []);
+  const prod = env === "production";
 
-  useEffect(() => { fetch("/api/v1/adapters").then((r) => r.json()).then(setAdapters).catch(() => {}); }, []);
-
+  useEffect(() => { fetch("/api/v1/environments").then((r) => r.json()).then(setEnvs).catch(() => {}); }, []);
+  function switchEnv(e: Env) {
+    setEnv(e); setConfirmProd(false);
+    if (e === "production" && provider === "mock") setProvider("efi");
+    if (e === "sandbox") setProvider("mock");
+  }
   function pick(f: Flow) {
     setSel(f);
     let b = JSON.stringify(f.body ?? {}, null, 2);
@@ -20,28 +33,54 @@ export default function Page() {
     setBody(b); setOut("");
   }
   const resolvedPath = sel.path.replace("{consentId}", ctx.consentId ?? "{consentId}").replace("{paymentId}", ctx.paymentId ?? "{paymentId}");
-  const curl = `curl -X ${sel.method} ${typeof window !== "undefined" ? window.location.origin : ""}${resolvedPath}${sel.method !== "GET" && sel.method !== "DELETE" ? ` \\\n  -H 'Content-Type: application/json' \\\n  -d '${body.replace(/\n/g, "")}'` : ""}`;
+  const sep = resolvedPath.includes("?") ? "&" : "?";
+  const fullPath = `${resolvedPath}${sep}env=${env}&provider=${provider}`;
+  const curl = `curl -X ${sel.method} ${typeof window !== "undefined" ? window.location.origin : ""}${fullPath}${sel.method !== "GET" && sel.method !== "DELETE" ? ` \\\n  -H 'Content-Type: application/json' \\\n  -d '${body.replace(/\n/g, "")}'` : ""}`;
 
-  async function run() {
-    setBusy(true); setOut("executando…");
+  async function call(path: string, method: string, payload?: unknown) {
+    setBusy(true);
     try {
-      const r = await fetch(resolvedPath, { method: sel.method, headers: { "Content-Type": "application/json" }, body: sel.method === "GET" || sel.method === "DELETE" ? undefined : body });
+      const r = await fetch(path, { method, headers: { "Content-Type": "application/json", ...(apiKey ? { "x-api-key": apiKey } : {}) }, body: payload === undefined ? undefined : JSON.stringify(payload) });
       const data = await r.json();
-      setOut(`HTTP ${r.status}\n\n` + JSON.stringify(data, null, 2));
-      setCtx((c) => ({ ...c, consentId: data.consentId ?? data.automaticConsent?.consentId ?? c.consentId, paymentId: data.paymentId ?? data.firstPayment?.paymentId ?? c.paymentId, enrollmentId: data.enrollmentId ?? c.enrollmentId }));
+      setOut(`HTTP ${r.status} · env=${env} · provider=${provider}\n\n` + JSON.stringify(data, null, 2));
+      setCtx((c) => ({ ...c, consentId: data.consentId ?? data.automaticConsent?.consentId ?? c.consentId, paymentId: data.paymentId ?? data.firstPayment?.paymentId ?? data.data?.identificadorPagamento ?? c.paymentId, enrollmentId: data.enrollmentId ?? c.enrollmentId }));
+      return data;
     } catch (e: any) { setOut("Erro: " + e.message); }
-    setBusy(false);
+    finally { setBusy(false); }
   }
+  const run = () => {
+    let payload: any = {};
+    try { payload = sel.method === "GET" || sel.method === "DELETE" ? undefined : JSON.parse(body || "{}"); } catch { setOut("JSON inválido no request body."); return; }
+    if (payload && prod) payload.confirmProduction = confirmProd;
+    call(fullPath, sel.method, payload);
+  };
+  const donate = () => call(`/api/v1/donations?env=${env}&provider=${provider}`, "POST", {
+    amount: donation.amount, confirmProduction: confirmProd,
+    creditor: donation.key ? { key: donation.key, name: donation.name || "Doação" } : undefined,
+  });
+  const envStatus = envs?.environments?.find((e: any) => e.env === env);
 
   return (
     <>
       <header className="top">
-        <div><div className="logo">OpenFinance <span>AIO</span><span className="badge">SANDBOX MOCK</span><span className="badge blue">API + MCP</span></div>
-        <div className="sub">Dados · Pix · Consentimento · Discovery/DCR — playground estilo exemplos de integração, com banco mock embutido</div></div>
-        <div className="row" style={{ margin: 0 }}>
+        <div className="logo">OpenFinance <span>AIO</span></div>
+        <nav className="row" style={{ margin: 0 }}>
           <a href="/api/v1/openapi.json" target="_blank">OpenAPI</a>
           <a href="/api/mcp" target="_blank">MCP</a>
+          <a href="/api/v1/environments" target="_blank">Ambientes</a>
           <a href="https://github.com/Danil0ws/openfinance-aio" target="_blank">GitHub</a>
+        </nav>
+        <div className="envbar">
+          <span className={"envbadge " + env}>{prod ? "PRODUÇÃO — DINHEIRO REAL" : "SANDBOX"}</span>
+          <div className="seg" role="tablist" aria-label="Ambiente">
+            <button className={env === "sandbox" ? "on-sandbox" : ""} onClick={() => switchEnv("sandbox")}>Sandbox</button>
+            <button className={prod ? "on-production" : ""} onClick={() => switchEnv("production")}>Produção</button>
+          </div>
+          <select value={provider} onChange={(e) => setProvider(e.target.value as Provider)} aria-label="Provedor">
+            <option value="mock" disabled={prod}>Banco mock (sandbox)</option>
+            <option value="efi">Efí Bank</option>
+            <option value="pluggy">Pluggy</option>
+          </select>
         </div>
       </header>
       <div className="wrap">
@@ -55,44 +94,92 @@ export default function Page() {
             </div>))}
         </aside>
         <main className="main">
-          <div className="grid" style={{ marginBottom: 16 }}>
-            <div className="stat"><b>{FLOWS.length}</b>fluxos executáveis</div>
-            <div className="stat"><b>4</b>adaptadores (mock · Efí · Pluggy · mock-bank)</div>
-            <div className="stat"><b>19</b>tools MCP para agentes</div>
-            <div className="stat"><b>R$ 0</b>dinheiro real no sandbox</div>
-          </div>
-          <div className="notice" style={{ marginBottom: 16 }}>
-            ⚠️ <b>Mock ≠ produção.</b> Por padrão tudo roda contra o banco mock embutido (nenhum valor real se move).
-            Pagamento/dados reais exigem ser participante autorizado do Open Finance Brasil ou usar um ITP/agregador
-            licenciado (ex.: Efí, Pluggy) com credenciais próprias via variáveis de ambiente — veja o README.
-          </div>
-          <section className="card">
-            <div className="sub">{sel.group} · {sel.phase}{sel.real === "publico" ? " · fonte pública real" : " · sandbox mock"}</div>
+          {prod && (
+            <div className="notice" style={{ borderColor: "#e5a49e", background: "#fff8f7" }}>
+              <b>Ambiente de produção.</b> Chamadas via {provider === "efi" ? "Efí" : "Pluggy"} usam suas credenciais reais e podem
+              mover dinheiro de verdade. Pagamentos exigem a confirmação abaixo. Sem credenciais configuradas na Vercel, a API
+              responde erro listando as variáveis que faltam — nada é executado.
+            </div>)}
+          <section className={"panel" + (prod ? " prod" : "")}>
+            <div className="muted small">{sel.group} · {sel.phase}</div>
             <h1>{sel.title}</h1>
             <p className="muted">{sel.desc}</p>
-            {sel.scopes && <p className="muted">Escopos: {sel.scopes.map((s) => <code key={s} style={{ marginRight: 8 }}>{s}</code>)}</p>}
-            <div className="path"><span className={"m " + sel.method}>{sel.method}</span>{resolvedPath}</div>
+            {sel.scopes && <p className="muted small">Escopos: {sel.scopes.map((s) => <code key={s} style={{ marginRight: 8 }}>{s}</code>)}</p>}
+            <div className="path"><span className={"m " + sel.method}>{sel.method}</span>{fullPath}</div>
             {(ctx.consentId || ctx.paymentId || ctx.enrollmentId) && (
-              <p className="muted">Contexto da sessão: {ctx.consentId && <>consentId=<code>{ctx.consentId}</code> </>}{ctx.paymentId && <>paymentId=<code>{ctx.paymentId}</code> </>}{ctx.enrollmentId && <>enrollmentId=<code>{ctx.enrollmentId}</code></>}</p>)}
-            {sel.method !== "GET" && sel.method !== "DELETE" && (
-              <><h2 style={{ marginTop: 16 }}>Request body</h2><textarea value={body} onChange={(e) => setBody(e.target.value)} /></>)}
-            <div className="row">
-              <button className="btn" onClick={run} disabled={busy}>{busy ? "Executando…" : "▶ Executar fluxo"}</button>
-              <button className="btn2" onClick={() => navigator.clipboard.writeText(curl)}>Copiar cURL</button>
-              <button className="btn2" onClick={() => navigator.clipboard.writeText(`const r = await fetch("${resolvedPath}", { method: "${sel.method}", headers: {"Content-Type":"application/json"}${sel.method === "GET" || sel.method === "DELETE" ? "" : `, body: JSON.stringify(${body})`} });\nconsole.log(await r.json());`)}>Copiar código JS</button>
+              <p className="muted small">Contexto: {ctx.consentId && <>consentId=<code>{ctx.consentId}</code> </>}{ctx.paymentId && <>paymentId=<code>{ctx.paymentId}</code> </>}{ctx.enrollmentId && <>enrollmentId=<code>{ctx.enrollmentId}</code></>}</p>)}
+            <div className="cols" style={{ marginTop: 14 }}>
+              <div>
+                <h2>Requisição</h2>
+                {sel.method !== "GET" && sel.method !== "DELETE"
+                  ? <textarea value={body} onChange={(e) => setBody(e.target.value)} />
+                  : <p className="muted">Sem corpo. Parâmetros de ambiente/provedor vão na query string.</p>}
+                {prod && <div className="row"><label className="chk"><input type="checkbox" checked={confirmProd} onChange={(e) => setConfirmProd(e.target.checked)} />
+                  Confirmo: executar em produção{provider !== "mock" ? ` via ${provider}` : ""}, podendo mover dinheiro real</label></div>}
+                <div className="row">
+                  <button className={"btn" + (prod ? " danger" : "")} onClick={run} disabled={busy}>{busy ? "Executando…" : prod ? "Executar em produção" : "Executar no sandbox"}</button>
+                  <button className="btn2" onClick={() => navigator.clipboard.writeText(curl)}>Copiar cURL</button>
+                </div>
+                <pre>{curl}</pre>
+              </div>
+              <div>
+                <h2>Resposta</h2>
+                {out ? <pre>{out}</pre> : <p className="muted">Execute o fluxo para ver a resposta JSON aqui.</p>}
+              </div>
             </div>
-            <h2>cURL</h2><pre>{curl}</pre>
-            {out && <><h2>Response</h2><pre>{out}</pre></>}
           </section>
-          <section className="card">
-            <h2>Roteiro rápido (2 minutos)</h2>
-            <ol className="muted" style={{ lineHeight: 1.9 }}>
-              <li><b>Discovery + DCR</b> — como um cliente se registra num banco FAPI-BR.</li>
-              <li><b>Criar consentimento → Aprovar</b> (user-ok / password-ok / MFA 123456, igual sandbox Pluggy).</li>
-              <li><b>Dados</b> — contas, extrato, cartões, crédito, investimentos, câmbio, seguros, previdência.</li>
-              <li><b>Pix</b> — imediato, agendado, recorrente, Automático e JSR/biometria; depois consultar, cancelar e devolver.</li>
-            </ol>
-            {adapters && <><h2>Adaptadores</h2><pre>{JSON.stringify(adapters, null, 2)}</pre></>}
+
+          <section className="panel">
+            <h2>Doação de teste — R$ 0,01</h2>
+            <p className="muted">Fluxo pré-configurado para validar a iniciação real com o menor valor. No sandbox roda no mock;
+              em produção, via Efí (chave Pix do recebedor) ou Pluggy (recipient configurado), sempre com a confirmação acima.
+              Recebedor padrão pode vir de <code>DONATION_PIX_KEY</code> / <code>DONATION_RECIPIENT_ID</code>.</p>
+            <div className="row">
+              <label>Valor (R$) <input type="text" value={donation.amount} onChange={(e) => setDonation({ ...donation, amount: e.target.value })} style={{ width: 90 }} /></label>
+              <label>Chave Pix do recebedor <input type="text" placeholder="email, CPF, telefone ou EVP" value={donation.key} onChange={(e) => setDonation({ ...donation, key: e.target.value })} style={{ width: 240 }} /></label>
+              <label>Nome <input type="text" value={donation.name} onChange={(e) => setDonation({ ...donation, name: e.target.value })} style={{ width: 180 }} /></label>
+              <button className={"btn" + (prod ? " danger" : "")} onClick={donate} disabled={busy}>Doar {donation.amount} via {provider}</button>
+            </div>
+          </section>
+
+          <section className="panel">
+            <h2>Conectar conta</h2>
+            <p className="muted">Via Pluggy Connect: gere o token de conexão e abra o widget com a conta do usuário
+              (sandbox: conector Pluggy Sandbox, <code>user-ok</code> / <code>password-ok</code> / MFA <code>123456</code>).
+              Sem credenciais Pluggy, a demonstração usa o banco mock.</p>
+            <div className="row">
+              <button className="btn2" disabled={busy} onClick={() => call(`/api/v1/connect/token?env=${env}&provider=${provider}`, "POST", {})}>Gerar token de conexão</button>
+              <button className="btn2" disabled={busy} onClick={() => call(`/api/v1/pluggy/connectors?env=${env}`, "GET")}>Listar conectores Pluggy</button>
+            </div>
+          </section>
+
+          <section className="panel">
+            <h2>Ambientes e credenciais</h2>
+            {envStatus ? (
+              <table><thead><tr><th>Provedor</th><th>Status em {env}</th><th>Detalhe</th></tr></thead><tbody>
+                {Object.entries(envStatus.providers).map(([name, p]: any) => (
+                  <tr key={name}><td><b>{name}</b></td>
+                    <td><span className={"tag " + (p.configured ? "ok" : "miss")}>{p.configured ? "configurado" : "não configurado"}</span></td>
+                    <td className="muted small">{p.missing?.length ? <>Faltam: {p.missing.map((m: string) => <code key={m} style={{ marginRight: 6 }}>{m}</code>)}</> : p.baseUrl ?? p.note ?? ""}</td></tr>))}
+              </tbody></table>
+            ) : <p className="muted">Carregando…</p>}
+            <p className="muted small">Sandbox e produção têm credenciais separadas (<code>EFI_SANDBOX_*</code> × <code>EFI_PRODUCTION_*</code>,
+              <code>PLUGGY_SANDBOX_*</code> × <code>PLUGGY_PRODUCTION_*</code>). Configure na Vercel em Settings → Environment Variables; nunca no código.</p>
+          </section>
+
+          <section className="panel">
+            <h2>Planos e chave de API da ferramenta</h2>
+            <table><thead><tr><th>Plano</th><th>Preço</th><th>Chamadas/dia</th><th>Ambientes</th></tr></thead><tbody>
+              <tr><td><b>Free Sandbox</b></td><td>R$ 0</td><td>200</td><td>sandbox</td></tr>
+              <tr><td><b>Dev</b></td><td>R$ 29/mês*</td><td>5.000</td><td>sandbox + produção</td></tr>
+              <tr><td><b>Pro</b></td><td>R$ 99/mês*</td><td>50.000</td><td>sandbox + produção</td></tr>
+            </tbody></table>
+            <p className="muted small">*Estrutura pronta, sem cobrança ativa nesta versão. Efí e Pluggy têm planos e contratos próprios —
+              esta ferramenta não revende acesso a eles; você conecta suas credenciais.</p>
+            <div className="row">
+              <button className="btn2" disabled={busy} onClick={async () => { const d = await call("/api/v1/keys", "POST", { plan: "free" }); if (d?.apiKey) setApiKey(d.apiKey); }}>Gerar minha API key (Free)</button>
+              {apiKey && <span className="small">Chave ativa nesta sessão: <code>{apiKey.slice(0, 12)}…</code></span>}
+            </div>
           </section>
         </main>
       </div>

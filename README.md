@@ -92,3 +92,43 @@ Raidiam — mock-bank e wikis de certificação (discovery/DCR), luikyv/mock-ban
 ## Licença
 
 MIT — veja [LICENSE](LICENSE).
+
+## Sandbox × Produção e adaptadores reais (v0.2)
+
+Toda chamada aceita `?env=sandbox|production&provider=mock|efi|pluggy`
+(UI, REST e MCP). Sandbox e produção têm credenciais separadas
+(`EFI_SANDBOX_*` × `EFI_PRODUCTION_*`, `PLUGGY_SANDBOX_*` ×
+`PLUGGY_PRODUCTION_*` — veja `.env.example`). Mock só existe no sandbox.
+Chamada de produção que move dinheiro exige `confirmProduction: true`
+(ou header `x-confirm-production: CONFIRMO`); sem isso a API responde 428.
+Sem credenciais, responde 503 listando exatamente as variáveis que faltam.
+Status sem vazar valores: `GET /api/v1/environments`. Auditoria:
+`GET /api/v1/audit?env=production`.
+
+- **Efí real**: OAuth `POST /v1/oauth/token` (Basic + mTLS com certificado
+  .p12/PEM da env), participantes, Pix imediato/agendado/recorrente/
+  automático/JSR-biometria, consulta, cancelamento e devolução nos
+  endpoints `/v1/pagamentos*` da Efí, com `x-idempotency-key`.
+- **Pluggy real**: `POST /auth` → `X-API-KEY`, `POST /connect_token`
+  (widget Conectar conta), itens/contas/transações/investimentos/
+  empréstimos/identidade/faturas e payment requests
+  (`/payments/requests`, `/automatic-pix`, `/pix-biometric`, `isSandbox`).
+- **Doação de 1 centavo**: `POST /api/v1/donations?env=&provider=` com
+  `amount` padrão `0.01` e recebedor por `DONATION_PIX_KEY` (Efí) ou
+  `DONATION_RECIPIENT_ID`/`PLUGGY_*_RECIPIENT_ID` (Pluggy). Em produção,
+  exige a confirmação acima — é o teste real mínimo.
+- **Planos**: Free Sandbox / Dev / Pro em `GET /api/v1/plans`, chave própria
+  em `POST /api/v1/keys` e rate limit por plano (header `x-api-key`).
+  Estrutura pronta, sem cobrança ativa; Efí/Pluggy têm contratos próprios
+  e a ferramenta não revende acesso — você usa suas credenciais.
+
+### Ligar o real (passo a passo)
+
+1. **Efí**: conta Efí → API → Criar aplicação → ativar API Open Finance e
+   escopos `gn.opb.*` em homologação e produção → gerar certificado de
+   cada ambiente → na Vercel, preencher `EFI_SANDBOX_*` e
+   `EFI_PRODUCTION_*` (`CERT_P12_BASE64` = `base64 -w0 certificado.p12`).
+2. **Pluggy**: dashboard.pluggy.ai → criar aplicação → preencher
+   `PLUGGY_SANDBOX_*`/`PLUGGY_PRODUCTION_*`; pagamentos exigem habilitar
+   Payment Initiation e criar um recipient (`POST /api/v1/pluggy/recipients`).
+3. Testar no sandbox, depois doação de R$ 0,01 em produção com confirmação.

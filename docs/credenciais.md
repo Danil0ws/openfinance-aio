@@ -25,3 +25,13 @@ Ser participante do Open Finance Brasil exige autorização do Banco Central,
 registro no diretório, certificados ICP-Brasil e certificação funcional/
 segurança. Alternativa prática: operar via ITP/agregador licenciado
 (Efí, Pluggy etc.). Esta ferramenta não substitui esse processo.
+
+
+## Ambientes separados (v0.2)
+
+Sandbox e produção nunca compartilham credenciais: `EFI_SANDBOX_*` /
+`EFI_PRODUCTION_*` e `PLUGGY_SANDBOX_*` / `PLUGGY_PRODUCTION_*`.
+Certificado Efí: `*_CERT_P12_BASE64` (base64 do .p12) + `*_CERT_PASSWORD`,
+ou `*_CERT_PEM`/`*_KEY_PEM`. Produção que move dinheiro exige
+`confirmProduction: true`. Doação de teste: `DONATION_AMOUNT=0.01`,
+`DONATION_PIX_KEY`/`DONATION_RECIPIENT_ID`.

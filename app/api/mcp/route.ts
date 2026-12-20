@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FLOWS, MOCK, adaptersStatus, discovery, dcr, createConsent, approveConsent, createPayment, pixAutomatic, createEnrollment, participants, store } from "@/lib/core";
+import { parseEnv, parseProvider, environmentsStatus, EfiClient, PluggyClient, PLANS, audit } from "@/lib/providers";
 
 export const dynamic = "force-dynamic";
 
@@ -24,10 +25,36 @@ const TOOLS = [
   { name: "get_payment", description: "Consulta status de um pagamento.", inputSchema: { type: "object", properties: { paymentId: { type: "string" } }, required: ["paymentId"] } },
   { name: "cancel_payment", description: "Cancela pagamento agendado.", inputSchema: { type: "object", properties: { paymentId: { type: "string" } }, required: ["paymentId"] } },
   { name: "refund_payment", description: "Devolve Pix liquidado (total/parcial).", inputSchema: { type: "object", properties: { paymentId: { type: "string" }, amount: { type: "string" } }, required: ["paymentId"] } },
+  { name: "environments_status", description: "Ambientes sandbox/produção e quais credenciais Efí/Pluggy faltam (sem expor valores).", inputSchema: { type: "object", properties: {} } },
+  { name: "donate_one_cent", description: "Doação Pix de R$0,01 (editável). env=sandbox|production, provider=mock|efi|pluggy. Produção exige confirmProduction=true.", inputSchema: { type: "object", properties: { amount: { type: "string" }, env: { type: "string", enum: ["sandbox", "production"] }, provider: { type: "string", enum: ["mock", "efi", "pluggy"] }, confirmProduction: { type: "boolean" }, creditorKey: { type: "string" }, recipientId: { type: "string" } } } },
+  { name: "connect_account", description: "Token p/ conectar conta (Pluggy Connect) ou demonstração sandbox user-ok.", inputSchema: { type: "object", properties: { env: { type: "string" }, provider: { type: "string" } } } },
+  { name: "list_plans", description: "Planos da ferramenta (Free/Dev/Pro) e limites.", inputSchema: { type: "object", properties: {} } },
   { name: "adapters_status", description: "Estado dos adaptadores (mock/Efí/Pluggy/mock-bank).", inputSchema: { type: "object", properties: {} } },
 ];
 
 async function callTool(name: string, a: any) {
+  const env = parseEnv(a?.env), provider = parseProvider(a?.provider);
+  if (env === "production" && ["initiate_pix","pix_automatic","donate_one_cent","refund_payment"].includes(name) && a?.confirmProduction !== true)
+    return { error: "Trava de produção: confirme com confirmProduction=true após conferir valor/recebedor.", code: "production_confirmation_required" };
+  try {
+  if (name === "environments_status") return environmentsStatus();
+  if (name === "list_plans") return { plans: PLANS };
+  if (name === "connect_account") return provider === "pluggy" ? await new PluggyClient(env).connectToken(a) : { provider: "mock", env, sandboxUser: { user: "user-ok", password: "password-ok", mfa: "123456" } };
+  if (name === "donate_one_cent") {
+    const amount = String(a.amount ?? "0.01");
+    const input = { type: "immediate", amount, creditor: a.creditorKey ? { key: a.creditorKey, name: "Doação" } : (process.env.DONATION_PIX_KEY ? { key: process.env.DONATION_PIX_KEY, name: process.env.DONATION_CREDITOR_NAME || "Doação" } : undefined), description: "Doação de teste OpenFinance AIO" };
+    audit(env, provider, "mcp.donation", "ok", amount);
+    if (provider === "efi") return await new EfiClient(env).initiatePix(input);
+    if (provider === "pluggy") return await new PluggyClient(env).paymentRequest({ ...input, recipientId: a.recipientId ?? process.env.DONATION_RECIPIENT_ID });
+    return { donation: true, env, provider, amount, payment: createPayment(input) };
+  }
+  if (provider === "efi" && name === "initiate_pix") return await new EfiClient(env).initiatePix({ ...a, creditor: { key: a.creditorKey, name: a.creditorName } });
+  if (provider === "pluggy" && name === "initiate_pix") return await new PluggyClient(env).paymentRequest(a);
+  if (provider === "pluggy" && ["get_accounts","get_investments","get_loans","get_identity"].includes(name)) {
+    if (!a.itemId) return { error: "Pluggy real exige itemId (conecte uma conta).", code: "missing_param" };
+    const c = new PluggyClient(env);
+    return name === "get_accounts" ? await c.accounts(a.itemId) : name === "get_investments" ? await c.investments(a.itemId) : name === "get_loans" ? await c.loans(a.itemId) : await c.identity(a.itemId);
+  }
   switch (name) {
     case "list_flows": return FLOWS;
     case "list_participants": return participants();
@@ -50,6 +77,7 @@ async function callTool(name: string, a: any) {
     case "adapters_status": return adaptersStatus();
     default: return { error: `tool desconhecida: ${name}` };
   }
+  } catch (e: any) { return { error: e.message, code: e.code ?? "provider_error", missing: e.missing, env, provider }; }
 }
 
 export async function POST(req: NextRequest) {
